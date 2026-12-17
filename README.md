@@ -9,29 +9,21 @@ Use the [UCI Online Retail dataset](https://archive.ics.uci.edu/dataset/352/onli
 ## Run locally (Windows)
 
 ```powershell
-py -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-py -m pip install -r requirements.txt
-py train.py --input "data\Online Retail.xlsx" --sheet-name "0"
-py main.py
+py -3.12 -m pip install -r requirements.txt
+py -3.12 main.py
 ```
 
-`train.py` trains the original Logistic Regression and Random Forest workflows and saves:
-
-- `models/logistic_regression.joblib`
-- `models/random_forest.joblib`
-- `models/best_model.joblib`
-- `models/test_features.csv`
-- `models/test_labels.csv`
-- `models/metrics.json`
-
-`main.py` loads the saved models and test data and prints only the holdout metrics.
+`main.py` downloads the Kaggle dataset, rebuilds the held-out feature table, loads `models/churn_model.joblib`, and prints only the holdout metrics.
 
 A TPU would not improve this implementation: Logistic Regression and Random Forest in scikit-learn run on CPU and do not use TPU execution. A CPU-based colab runtime is appropriate.
 
 ## Reproduced holdout metrics
 
-- **Logistic Regression:** 0.7150 ROC-AUC, 0.7978 average precision, 0.731 precision, 0.881 recall, 0.799 F1
-- **Random Forest:** 0.7155 ROC-AUC, 0.7973 average precision, 0.727 precision, 0.913 recall, 0.809 F1
-- **Top-20% lift:** approximately 1.27x
-- **Chosen model:** Random Forest
+- **ROC-AUC:** 0.7279
+- **Average precision:** 0.813
+- **Precision:** 0.721
+- **Recall:** 0.932
+- **F1:** 0.813
+- **Top-20% lift:** 1.30x
