@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 from pathlib import Path
 
 import numpy as np
@@ -77,53 +78,100 @@ def read_transactions(path: Path, sheet_name: str | int = 0) -> pd.DataFrame:
     ].reset_index(drop=True)
 
 
+def write_transactions(connection: sqlite3.Connection, transactions: pd.DataFrame) -> None:
+    """Replace the SQLite transaction table with the cleaned transaction rows."""
+    stored = transactions.copy()
+    stored["invoice_date"] = stored["invoice_date"].dt.strftime("%Y-%m-%d %H:%M:%S")
+    stored.to_sql("transactions", connection, if_exists="replace", index=False)
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_transactions_date_customer "
+        "ON transactions(invoice_date, customer_id)"
+    )
+    connection.commit()
+
+
 def make_snapshot(
-    transactions: pd.DataFrame,
+    connection: sqlite3.Connection,
     pivot: pd.Timestamp,
     active_days: int = ACTIVE_DAYS,
     prediction_days: int = PREDICTION_DAYS,
 ) -> pd.DataFrame:
-    """Build leakage-safe customer features and a future non-repeat label in pandas."""
-    past = transactions[transactions["invoice_date"] < pivot]
-    future_end = pivot + pd.Timedelta(days=prediction_days)
-    future = transactions[
-        (transactions["invoice_date"] >= pivot)
-        & (transactions["invoice_date"] < future_end)
-    ]
-    if past.empty:
-        return pd.DataFrame()
-
-    invoices = past.groupby(["customer_id", "invoice"], as_index=False).agg(
-        basket_size=("quantity", "sum"),
-        basket_revenue=("revenue", "sum"),
-        invoice_date=("invoice_date", "max"),
+    """Build leakage-safe customer features and a future non-repeat label in SQLite."""
+    start = pivot.strftime("%Y-%m-%d %H:%M:%S")
+    end = (pivot + pd.Timedelta(days=prediction_days)).strftime("%Y-%m-%d %H:%M:%S")
+    query = """
+        WITH invoice_baskets AS (
+            SELECT customer_id, invoice,
+                   SUM(quantity) AS basket_size,
+                   SUM(revenue) AS basket_revenue,
+                   MAX(invoice_date) AS invoice_date
+            FROM transactions
+            WHERE invoice_date < ?
+            GROUP BY customer_id, invoice
+        ),
+        customer_summary AS (
+            SELECT customer_id,
+                   COUNT(*) AS frequency,
+                   SUM(basket_revenue) AS monetary,
+                   AVG(basket_size) AS basket_size,
+                   MIN(invoice_date) AS first_purchase,
+                   MAX(invoice_date) AS last_purchase
+            FROM invoice_baskets
+            GROUP BY customer_id
+        ),
+        latest_country AS (
+            SELECT customer_id, country,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY customer_id
+                       ORDER BY invoice_date DESC, invoice DESC
+                   ) AS row_number
+            FROM transactions
+            WHERE invoice_date < ?
+        ),
+        future_customers AS (
+            SELECT DISTINCT customer_id
+            FROM transactions
+            WHERE invoice_date >= ? AND invoice_date < ?
+        )
+        SELECT summary.customer_id,
+               CAST(julianday(?) - julianday(date(summary.last_purchase)) AS INTEGER)
+                   AS recency,
+               summary.frequency,
+               summary.monetary,
+               CAST(julianday(date(summary.last_purchase))
+                    - julianday(date(summary.first_purchase)) AS INTEGER) AS tenure_days,
+               summary.basket_size,
+               COALESCE(country.country, 'Unknown') AS country,
+               CASE WHEN future.customer_id IS NULL THEN 1 ELSE 0 END AS non_repeat,
+               ? AS snapshot
+        FROM customer_summary AS summary
+        JOIN latest_country AS country
+          ON country.customer_id = summary.customer_id AND country.row_number = 1
+        LEFT JOIN future_customers AS future
+          ON future.customer_id = summary.customer_id
+        WHERE julianday(?) - julianday(date(summary.last_purchase)) <= ?
+    """
+    rows = pd.read_sql_query(
+        query,
+        connection,
+        params=(
+            start,
+            start,
+            start,
+            end,
+            start,
+            start,
+            start,
+            active_days,
+        ),
     )
-    features = invoices.groupby("customer_id").agg(
-        frequency=("invoice", "nunique"),
-        monetary=("basket_revenue", "sum"),
-        basket_size=("basket_size", "mean"),
-        first_purchase=("invoice_date", "min"),
-        last_purchase=("invoice_date", "max"),
-    )
-    features["recency"] = (pivot - features["last_purchase"].dt.normalize()).dt.days
-    features["tenure_days"] = (
-        features["last_purchase"].dt.normalize()
-        - features["first_purchase"].dt.normalize()
-    ).dt.days
-
-    latest_country = (
-        past.sort_values(["invoice_date", "invoice"])
-        .drop_duplicates("customer_id", keep="last")
-        .set_index("customer_id")["country"]
-    )
-    features["country"] = latest_country.reindex(features.index).fillna("Unknown")
-    features = features[features["recency"] <= active_days].copy()
-    features["non_repeat"] = (~features.index.isin(future["customer_id"].unique())).astype(int)
-    features["snapshot"] = pivot
-    return features.reset_index()
+    if not rows.empty:
+        rows["snapshot"] = pd.to_datetime(rows["snapshot"])
+    return rows
 
 
 def make_snapshots(
+    connection: sqlite3.Connection,
     transactions: pd.DataFrame,
     active_days: int = ACTIVE_DAYS,
     prediction_days: int = PREDICTION_DAYS,
@@ -140,7 +188,7 @@ def make_snapshots(
         )
 
     frames = [
-        make_snapshot(transactions, pivot, active_days, prediction_days)
+        make_snapshot(connection, pivot, active_days, prediction_days)
         for pivot in pivots
     ]
     features = pd.concat(frames, ignore_index=True)
@@ -201,10 +249,14 @@ def evaluate(name: str, model: Pipeline, X: pd.DataFrame, y: pd.Series) -> dict[
 
 def run_analysis(
     transactions: pd.DataFrame,
+    database_path: Path,
     output_dir: Path,
 ) -> dict[str, dict[str, float]]:
     output_dir.mkdir(parents=True, exist_ok=True)
-    features = make_snapshots(transactions)
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(database_path) as connection:
+        write_transactions(connection, transactions)
+        features = make_snapshots(connection, transactions)
 
     snapshots = np.sort(features["snapshot"].unique())
     holdout_snapshots = snapshots[-2:]
@@ -305,6 +357,12 @@ def parse_args() -> argparse.Namespace:
         help="Excel worksheet name or zero-based index (default: first sheet).",
     )
     parser.add_argument(
+        "--database",
+        type=Path,
+        default=Path("output/retention.db"),
+        help="SQLite database output path.",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("output"),
@@ -319,7 +377,7 @@ def main() -> None:
     transactions = read_transactions(args.input, sheet_name=sheet_name)
     print(f"Usable transaction rows: {len(transactions):,}")
     print(f"Unique customers: {transactions['customer_id'].nunique():,}")
-    run_analysis(transactions, args.output_dir)
+    run_analysis(transactions, args.database, args.output_dir)
 
 
 if __name__ == "__main__":
