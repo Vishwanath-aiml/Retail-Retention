@@ -1,12 +1,11 @@
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import pandas as pd
 
-from src.retention_analysis import make_snapshot, read_transactions, write_transactions
+from src.retention_analysis import make_snapshot, read_transactions
 
 
 class RetentionAnalysisTests(unittest.TestCase):
@@ -38,7 +37,7 @@ class RetentionAnalysisTests(unittest.TestCase):
         self.assertEqual(len(cleaned), 1)
         self.assertEqual(cleaned.iloc[0]["revenue"], 10.0)
 
-    def test_sql_snapshot_uses_only_past_features_and_forward_target(self):
+    def test_snapshot_uses_only_past_features_and_forward_target(self):
         transactions = pd.DataFrame(
             [
                 ["1", "A1", "2021-01-01 10:00:00", 2, 10.0, "UK"],
@@ -56,12 +55,7 @@ class RetentionAnalysisTests(unittest.TestCase):
             ],
         )
         transactions["invoice_date"] = pd.to_datetime(transactions["invoice_date"])
-        connection = sqlite3.connect(":memory:")
-        try:
-            write_transactions(connection, transactions)
-            snapshot = make_snapshot(connection, pd.Timestamp("2021-02-01"))
-        finally:
-            connection.close()
+        snapshot = make_snapshot(transactions, pd.Timestamp("2021-02-01"))
 
         by_customer = snapshot.set_index("customer_id")
         self.assertEqual(int(by_customer.loc["1", "frequency"]), 2)
