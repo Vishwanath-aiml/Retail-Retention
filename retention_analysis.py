@@ -67,9 +67,9 @@ X_test, y_test = test.drop(drop_cols, axis=1), test["left"]
 
 snaps = np.sort(train["snap"].unique())
 folds = []
-for i in range(9, len(snaps) - 1, 2):
-    val_snaps = snaps[i:i + 2]
-    train_snaps = snaps[:i - 1]
+for i in range(max(1, len(snaps) - 5), len(snaps)):
+    train_snaps = snaps[:i]
+    val_snaps = snaps[i:i + 1]
     folds.append((np.where(train["snap"].isin(train_snaps))[0],
                   np.where(train["snap"].isin(val_snaps))[0]))
 

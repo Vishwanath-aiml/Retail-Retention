@@ -3,9 +3,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Source data and generated analysis outputs
+# Downloaded source data
 data/
-output/
 *.xlsx
 *.xls
+*.zip
 *.db
