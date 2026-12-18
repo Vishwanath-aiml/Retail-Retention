@@ -9,3 +9,5 @@ data/
 *.xls
 *.zip
 *.db
+
+*.joblib
