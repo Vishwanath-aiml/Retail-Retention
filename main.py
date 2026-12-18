@@ -64,7 +64,7 @@ def print_metrics(model, X_test, y_test):
         round(f1_score(y_test, pred), 3),
     )
     print(
-        "Top 20% captures",
+        r"Top 20% captures",
         round(capture, 3),
         "of leavers -> lift",
         round(capture / 0.2, 2),
